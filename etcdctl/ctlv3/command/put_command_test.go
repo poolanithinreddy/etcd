@@ -24,20 +24,71 @@ import (
 	"go.etcd.io/etcd/pkg/v3/cobrautl"
 )
 
-func TestPutRejectsExtraArgument(t *testing.T) {
-	// Argument validation exits the process rather than returning an error.
-	const child = "ETCD_TEST_PUT_EXTRA_ARGUMENT"
-	if os.Getenv(child) == "1" {
-		NewPutCommand()
-		getPutOp([]string{"key", "value", "extra"})
-		return
+func TestPutArgumentCount(t *testing.T) {
+	// Run each case in a subprocess because argument validation exits on error.
+	const child = "ETCD_TEST_PUT_ARGUMENT_COUNT"
+	tests := []struct {
+		name        string
+		args        []string
+		ignoreValue bool
+		wantError   string
+	}{
+		{
+			name:      "too many arguments",
+			args:      []string{"key", "value", "extra"},
+			wantError: "put command needs 1 argument and input from stdin or 2 arguments",
+		},
+		{
+			name:        "ignore-value with no arguments",
+			ignoreValue: true,
+			wantError:   "put command needs exactly 1 positional argument when --ignore-value is set",
+		},
+		{
+			name:        "ignore-value with one argument",
+			args:        []string{"key"},
+			ignoreValue: true,
+		},
+		{
+			name:        "ignore-value with two arguments",
+			args:        []string{"key", "value"},
+			ignoreValue: true,
+			wantError:   "put command needs exactly 1 positional argument when --ignore-value is set",
+		},
+		{
+			name:        "ignore-value with three arguments",
+			args:        []string{"key", "value", "extra"},
+			ignoreValue: true,
+			wantError:   "put command needs exactly 1 positional argument when --ignore-value is set",
+		},
+	}
+	for _, tt := range tests {
+		if os.Getenv(child) == tt.name {
+			cmd := NewPutCommand()
+			if tt.ignoreValue {
+				require.NoError(t, cmd.Flags().Set("ignore-value", "true"))
+			}
+			key, value, opts := getPutOp(tt.args)
+			require.Empty(t, tt.wantError, "getPutOp returned instead of exiting")
+			require.Equal(t, "key", key)
+			require.Empty(t, value)
+			require.Len(t, opts, 1)
+			return
+		}
 	}
 
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPutRejectsExtraArgument$")
-	cmd.Env = append(os.Environ(), child+"=1")
-	output, err := cmd.CombinedOutput()
-	var exitErr *exec.ExitError
-	require.ErrorAs(t, err, &exitErr, "%s", output)
-	require.Equal(t, cobrautl.ExitBadArgs, exitErr.ExitCode(), "%s", output)
-	require.Contains(t, string(output), "put command needs")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPutArgumentCount$")
+			cmd.Env = append(os.Environ(), child+"="+tt.name)
+			output, err := cmd.CombinedOutput()
+			if tt.wantError == "" {
+				require.NoError(t, err, "%s", output)
+				return
+			}
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, err, &exitErr, "%s", output)
+			require.Equal(t, cobrautl.ExitBadArgs, exitErr.ExitCode(), "%s", output)
+			require.Contains(t, string(output), "Error: "+tt.wantError+"\n")
+		})
+	}
 }
